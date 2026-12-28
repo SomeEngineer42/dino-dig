@@ -1,0 +1,15 @@
+{
+ "setup": "Pick a robot or a spaceship, and put it on your spot!",
+ "which": "Which piece is that? Tap the picture.",
+ "ready": "Everybody's ready! Press play.",
+ "start": "Dinosaur bones! Dig, dig, dig!",
+ "end": "Good digging, everybody!",
+ "bring": "You found a bone! Bring it to the big stone.",
+ "turn": "Turn it until it fits.",
+ "hello": "You built a dinosaur! Give it a pat!",
+ "quake": "Whoa! The ground is shaking! More bones to find!",
+ "mole": "Hello! Mole is here to help.",
+ "rock": "A big rock! Everybody bang on it!",
+ "skull": "The head! Bring it to the stone.",
+ "awake": "It's alive! Pat the dinosaur!"
+}

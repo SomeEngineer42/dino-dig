@@ -1,0 +1,144 @@
+// Dino Dig: dig up the bones, put the dinosaur together, wake it up.
+{
+const { W, H, TAU, calm, rnd, clamp, dist, any, shuffle, near, turn, loc, note, tune, rush, ell, ring, rr, poly, line, star, at } = Kit;
+// ---------- tuning: change these after watching the kids play ----------
+// each level: how wide a piece digs, how hard it digs, how close a bone must be to its outline, how well it must be turned (radians)
+const DIG = { r: [74, 62, 56], pow: [1.5, 1, 1], fit: [0, 110, 100], angle: [9, 9, .5] };
+const HAND = { r: 44, pow: 1 }, SOIL = 3, CLAY = [9, 13];   // how many scrapes it takes to get through the soil, and through the darker clay below it (near the edge of the table, far from it)
+const MOLE = { at: 50, every: 7, carry: 78 };            // seconds into each dinosaur: the mole starts digging bones out, and later brings them home too
+const ROCK = { at: 45, bones: .5, need: 9, giveUp: 22 }, WAKE = 16, HELLO = 7, EASY = 7, FORGOT = 7;   // FORGOT: a bone under a piece nobody moves goes home by itself
+// how many bones are in place already, for one to five players
+const READY = [6, 4, 2, 1, 0], THICK = [1.1, 1.2, 1.7, 2.5, 3];   // and how much thicker the clay is
+const STONE = { x: 490, y: 300, w: 940, h: 480 }, C = 20, CW = W / C, CH = H / C;
+const inStone = (p, pad = 0) => p.x > STONE.x - pad && p.x < STONE.x + STONE.w + pad && p.y > STONE.y - pad && p.y < STONE.y + STONE.h + pad;
+
+// ---------- dinosaurs: bones as [shape, x, y, turn, length] around the middle of the stone, drawn from the side ----------
+const DINOS = [
+ { n: 'Long Neck', skin: '#6fbf73', dark: '#4b9a55', skull: ['skull', -365, -168, -.1, 100], bones: [['neck', -292, -102, .85, 150], ['neck', -200, -8, .72, 150], ['ribs', -78, 28, 0, 170], ['hip', 68, 30, 0, 120], ['tail', 185, 52, .22, 150], ['tail', 315, 98, .4, 140], ['leg', -120, 142, 1.65, 130], ['leg', -40, 142, 1.5, 130], ['leg', 48, 142, 1.65, 130], ['leg', 122, 142, 1.5, 130], ['foot', 398, 158, .7, 74]] },
+ { n: 'T. rex', skin: '#e58a4e', dark: '#c2652c', skull: ['jaws', -255, -128, 0, 150], bones: [['neck', -158, -72, .75, 120], ['ribs', -52, -8, .25, 170], ['hip', 78, 34, .1, 120], ['tail', 196, 24, -.15, 150], ['tail', 328, -8, -.3, 140], ['leg', 40, 130, 1.25, 140], ['leg', 122, 130, 1.85, 140], ['foot', 22, 204, 3.1, 84], ['foot', 112, 204, 3.1, 84], ['arm', -112, 62, 2.2, 78], ['arm', -58, 76, 2.0, 78]] },
+ { n: 'Stegosaurus', skin: '#e0b64a', dark: '#b98b22', skull: ['skull', -318, 74, .15, 100], bones: [['neck', -230, 38, -.35, 120], ['ribs', -92, 12, -.1, 180], ['hip', 62, 20, .15, 120], ['tail', 182, 58, .3, 150], ['plate', -152, -104, -.2, 100], ['plate', -48, -128, 0, 110], ['plate', 60, -104, .2, 100], ['leg', -132, 128, 1.6, 120], ['leg', -58, 128, 1.5, 120], ['leg', 68, 128, 1.6, 120], ['spike', 296, 58, -.7, 90]] },
+ { n: 'Triceratops', skin: '#6fa8dc', dark: '#4a80b5', skull: ['frill', -246, 0, 0, 160], bones: [['neck', -148, 6, .1, 110], ['ribs', -30, 4, 0, 180], ['hip', 118, 14, .1, 120], ['tail', 238, 52, .32, 150], ['spike', -330, -112, -2.2, 100], ['spike', -262, -146, -1.9, 100], ['leg', -88, 124, 1.65, 120], ['leg', -12, 124, 1.5, 120], ['leg', 104, 124, 1.65, 120], ['leg', 176, 124, 1.5, 120], ['foot', 344, 104, .6, 74]] }];
+const MID = { x: STONE.x + STONE.w / 2, y: STONE.y + STONE.h / 2 - 6 }, FIND = { x: 96, y: 0 };
+const D = (S) => new Set([...S.bones, S.skull]).size;
+const same = (a, b) => a.shape === b.shape && Math.abs(a.len - b.len) < 25;
+
+// ---------- dirt ----------
+const cell = (S, x, y) => (x < 0 || y < 0 || x >= W || y >= H ? -1 : (y / C | 0) * CW + (x / C | 0));
+function scrape(S, x, y, r, pow, p) { let hit = 0; const top = S.dirt?.getContext('2d'), mud = S.mud?.getContext('2d'); for (let j = Math.floor((y - r) / C); j <= (y + r) / C; j++) for (let i = Math.floor((x - r) / C); i <= (x + r) / C; i++) { if (i < 0 || j < 0 || i >= CW || j >= CH) continue; const n = j * CW + i, cx = (i + .5) * C, cy = (j + .5) * C; if (S.hp[n] <= 0 || Math.hypot(cx - x, cy - y) > r || S.t - S.last[n] < .16) continue; S.last[n] = S.t; const soil = S.hp[n] > S.clay[n], c = soil ? top : mud; S.hp[n] -= pow; hit++; S.dug++; const gone = soil ? S.hp[n] <= S.clay[n] : S.hp[n] <= 0;
+   if (!c) continue; c.globalCompositeOperation = gone ? 'destination-out' : 'source-atop'; c.fillStyle = gone ? '#000' : 'rgba(255,214,150,.13)'; c.beginPath(); c.arc((cx + rnd(-3, 3)) / 2, (cy + rnd(-3, 3)) / 2, gone ? rnd(8.5, 11) : rnd(5, 10), 0, TAU); c.fill(); }
+ if (hit && Math.random() < .5) { Kit.puff(x + rnd(-r, r) * .7, y + rnd(-r, r) * .7, ['#8a5a36', '#a8754a', '#6d4427'], 2, { k: 'dot', r: 10, v: 190, d: .5 }); if (S.t - (S.noise || 0) > .09) { S.noise = S.t; rush(rnd(350, 700), .09, .05); } } return hit; }
+// share of the dirt around a point that is gone
+function bare(S, b, r = 46) { let n = 0, o = 0; for (let y = -r; y <= r; y += C) for (let x = -r; x <= r; x += C) { const c = cell(S, b.x + x, b.y + y); if (c < 0) continue; n++; if (S.hp[c] <= 0) o++; } return n ? o / n : 1; }
+function line2(S, a, b, r, pow, p) { const d = dist(a, b), n = Math.max(1, Math.ceil(d / 26)); for (let i = 1; i <= n; i++) scrape(S, a.x + (b.x - a.x) * i / n, a.y + (b.y - a.y) * i / n, r, pow, p); }
+
+// ---------- bones ----------
+const goal = (S, b) => ({ x: MID.x + b.sx, y: MID.y + b.sy });
+// where a held bone floats: just past the piece, on the side away from the player, so a hand doesn't hide it
+const hold = (p) => loc2(p, -88);
+function loc2(p, v) { const r = Kit.SEATS[p.k].r * Math.PI / 180; return { x: p.x - Math.sin(r) * v, y: p.y + Math.cos(r) * v }; }
+function set(S, b, p) { const c = p && S.carry[p.k] === b; if (c) delete S.carry[p.k]; Object.assign(b, { st: 'fly', by: null, fx: b.x, fy: b.y, fr: b.r, u: 0 }); if (p) Kit.did(p, 'bone placed'); }
+function landed(S, b) { b.st = 'set'; const g = goal(S, b); b.x = g.x; b.y = g.y; b.r = b.sr; S.set++; tune([392 + S.set * 30, 523 + S.set * 30], .09, .35, 'triangle'); rush(180, .15, .2); Kit.puff(b.x, b.y, ['#fff6df', '#ffd977'], 14); S.shake = .15; }
+const left = (S) => S.bones.filter((b) => b.st !== 'set' && b.st !== 'fly');
+function carry(S, p, dt) { const b = S.carry[p.k], h = hold(p); p.doing = 'carrying a bone'; b.x += (h.x - b.x) * Math.min(1, dt * 14); b.y += (h.y - b.y) * Math.min(1, dt * 14); if (p.level === 3) b.r = b.r0 + p.a - b.a0; else b.r += turn(b.sr, b.r) * Math.min(1, dt * 4);
+ if (!p.on) { b.st = 'free'; b.by = null; delete S.carry[p.k]; return; }
+ if (p.level === 1) { if (inStone(b, -10) || inStone(p, -10)) set(S, b, p); return; }
+ // bones of the same shape can go in each other's place
+ const l = S.bones.filter((o) => o !== b && o.st !== 'set' && o.st !== 'fly' && same(o, b)), spots = [b, ...l], q = spots.map((o) => ({ o, d: dist(b, goal(S, o)) })).sort((x, y) => x.d - y.d)[0], fit = DIG.fit[p.level - 1];
+ if (q.d < fit) { b.wait = (b.wait || 0) + dt; const off = Math.abs(turn(b.r, q.o.sr)); if (off < DIG.angle[p.level - 1] || b.wait > EASY) { if (q.o !== b) for (const k of ['sx', 'sy', 'sr']) [b[k], q.o[k]] = [q.o[k], b[k]]; set(S, b, p); } else if (b.wait > .8 && !b.told) { b.told = 1; Kit.say('turn'); } return; } b.wait = Math.max(0, (b.wait || 0) - dt * .3);
+ const wrong = S.bones.find((o) => !spots.includes(o) && o.st !== 'set' && dist(b, goal(S, o)) < 62); if (wrong && b.no !== wrong) { b.no = wrong; b.shiver = .5; note(220, 0, .18, .1, 'triangle', 170); } if (!wrong) b.no = null; }
+function stage(S, a) { S.act = a; S.at = 0; Kit.event(a); }
+
+const game = {
+ id: 'dino-dig', name: 'Dino Dig', turns: true,
+ blurb: 'Something big is buried here. Dig up the bones and put it back together!',
+ fresh() { const S = { part: 1, spots: [], carry: {}, shake: 0, pats: 0, act: 'dig', total: 0 }; this.bury(S); return S; },
+ // each round has two dinosaurs. The second one's skull is stuck under a rock.
+ bury(S) { const pl = Kit.list(), D = DINOS[((Kit.mem?.wins || 0) * 2 + S.part - 1) % DINOS.length]; Object.assign(S, { D, act: 'dig', at: 0, dt: 0, hp: new Float32Array(CW * CH), clay: new Float32Array(CW * CH), last: new Float32Array(CW * CH).fill(-9), dug: 0, set: 0, bones: [], gems: [], spots: [], carry: {}, mole: null, moleT: 0, rock: null, skull: null });
+  for (const p of pl) p.aim = null;
+  for (let j = 0; j < CH; j++) for (let i = 0; i < CW; i++) { const p = { x: (i + .5) * C, y: (j + .5) * C }, e = Math.min(p.x, p.y, W - p.x, H - p.y), k = CLAY[e < 130 ? 0 : 1] * THICK[Math.max(1, pl.length) - 1]; S.hp[j * CW + i] = inStone(p, 24) ? 0 : SOIL + k; S.clay[j * CW + i] = k; }
+  for (const p of pl) { const q = loc(p.k, 0), r = 105; for (let j = 0; j < CH; j++) for (let i = 0; i < CW; i++) if (Math.hypot((i + .5) * C - q.x, (j + .5) * C - q.y) < r) S.hp[j * CW + i] = 0; }
+  S.dirt = S.mud = null; if (Kit.phase === 'play') { S.dirt = Kit.paint(W / 2, H / 2, (g) => dirt(g, S)); S.mud = Kit.paint(W / 2, H / 2, (g) => dirt(g, S, true)); }
+  const n = pl.length, done = new Set(shuffle(D.bones.map((_, i) => i)).slice(0, n ? READY[n - 1] : 0)), used = pl.map((p) => loc(p.k, 0)), [shape, sx, sy, sr, len] = D.skull, skull = { shape, sx, sy, sr, len, r: sr, x: MID.x + sx, y: MID.y + sy };
+  D.bones.forEach(([shape, sx, sy, sr, len], i) => { const b = { shape, sx, sy, sr, len, st: 'buried', r: rnd(0, TAU), x: 0, y: 0 }; S.bones.push(b); if (done.has(i)) { b.st = 'set'; S.set++; const q = goal(S, b); b.x = q.x; b.y = q.y; b.r = sr; } });
+  if (S.part === 2) { S.skull = { ...skull, st: 'stuck' }; S.rock = { x: skull.x, y: skull.y, r: 122, crack: 0 }; } else S.bones.push(S.skull = { ...skull, st: 'buried', r: rnd(-.5, .5) });
+  // spread them around the table, taking turns so everyone has bones close by
+  const seats = shuffle(pl.map((p) => p.k)); S.bones.filter((b) => b.st === 'buried').forEach((b, i) => { let best = null, bs = -1e9; for (let t = 0; t < 60; t++) { const q = { x: rnd(80, W - 80), y: rnd(80, H - 80) }; if (inStone(q, 85) || (q.x > W - 190 && q.y < 170)) continue; const home = seats.length ? loc(seats[i % seats.length], 0) : q, d = Math.min(...used.map((u) => dist(u, q)), 260), s = d - Math.max(0, dist(home, q) - 420) * .6; if (s > bs) { bs = s; best = q; } } used.push(best); b.x = best.x; b.y = best.y; });
+  for (let i = 0; i < 24; i++) { let q; for (let t = 0; t < 40; t++) { q = { x: rnd(50, W - 50), y: rnd(50, H - 50) }; if (!inStone(q, 60) && !used.some((u) => dist(u, q) < 85)) break; } used.push(q); S.gems.push({ ...q, c: ['#ff5f8f', '#5fd4ff', '#ffd84d', '#b88bff', '#6fe39a'][i % 5], st: i % 5 === 4 ? 'worm' : 'buried' }); } },
+ step(S, dt) { const P = Kit.active(); S.at += dt; S.dt += dt; S.shake = Math.max(0, S.shake - dt); if (S.act === 'awake' || S.act === 'hello') return this.awake(S, dt, P);
+  for (const p of P) { p.doing = 'digging'; if (p.d > 1.5 && !inStone(p, -40)) { const n = S.dug; line2(S, { x: p.px, y: p.py }, p, DIG.r[p.level - 1], DIG.pow[p.level - 1], p); if (S.dug > n && !p.dug0) { p.dug0 = 1; } } }
+  for (const p of Kit.list()) { if (S.carry[p.k] && p.rest > FORGOT) { set(S, S.carry[p.k], p); continue; } if (S.carry[p.k]) { carry(S, p, dt); continue; } if (!p.on) continue; const b = near(S.bones.filter((b) => b.st === 'free' && b.rest <= 0), p); if (b && dist(b, p) < 92) { b.st = 'held'; b.by = p.k; b.r0 = b.r; b.a0 = p.a; b.wait = 0; b.told = 0; S.carry[p.k] = b; note(523, 0, .15); note(784, .08, .2); Kit.did(p, 'bone picked up'); if (!S.toldHome) { S.toldHome = 1; Kit.say('bring'); } } }
+  for (const b of S.bones) { b.shiver = Math.max(0, (b.shiver || 0) - dt); b.rest = Math.max(0, (b.rest || 0) - dt); if (b.st === 'buried') { b.show = bare(S, b); if (b.show > .7) { b.st = 'free'; b.rest = .35; tune([659, 880], .08, .3); Kit.puff(b.x, b.y, ['#fff6df', '#ffd977'], 16); const p = near(P, b); if (p && dist(p, b) < 220) Kit.did(p, 'bone found'); } } else if (b.st === 'fly') fly(S, b, dt); }
+  if (S.part === 2 && S.skull.st === 'fly') fly(S, S.skull, dt);
+  for (const q of S.gems) { if (q.st === 'buried' || q.st === 'worm') { if (bare(S, q, 24) > .45) { const p = near(P, q); if (q.st === 'worm') { q.st = 'wave'; q.t = 0; Kit.giggle(2); } else { q.st = 'fly'; q.t = 0; tune([988, 1319], .07, .25); } if (p && dist(p, q) < 200) Kit.did(p, q.t === 0 && q.st === 'wave' ? 'worm' : 'gem'); } }
+   else { q.t += dt; if (q.st === 'fly') { const g = { x: MID.x + 20, y: MID.y }, d = dist(q, g), v = Math.min(1, 650 * dt / (d || 1)); if (q.t > .5) { q.x += (g.x - q.x) * v; q.y += (g.y - q.y) * v; } if (d < 60) { q.st = 'got'; S.spots.push(q.c); } } } }
+  // the rock over the skull: everyone bangs on it
+  const share = S.set / S.bones.length;
+  if (S.part === 2 && S.act === 'dig' && (S.at > ROCK.at || share >= ROCK.bones && S.at > 15)) { stage(S, 'rock'); Kit.say('rock', true); rush(120, .8, .25); S.shake = .5; }
+  if (S.act === 'rock') { const R = S.rock; for (const p of P) { p.doing = 'the rock'; if (S.carry[p.k]) continue; if (dist(p, R) < R.r + 105 && p.d > 1.5) this.bang(S, dt * 1.5, p); } if (S.at > ROCK.giveUp) this.bang(S, dt * 6); if (S.at > 9) this.bang(S, dt * .5); }
+  // nobody has to finish alone: a mole comes to help
+  if (S.act !== 'rock' && S.dt > MOLE.at) { S.moleT -= dt; if (S.moleT < 0 && !S.mole) { const b = left(S).filter((b) => b.st === 'buried')[0] || (S.dt > MOLE.carry && left(S).filter((b) => b.st === 'free')[0]); if (b) { S.mole = { b, x: b.x, y: b.y, t: 0 }; if (!S.toldMole) { S.toldMole = 1; Kit.say('mole'); } } S.moleT = MOLE.every; } }
+  if (S.mole) { const m = S.mole; m.t += dt; if (m.t < 1.6 && m.b.st === 'buried') { scrape(S, m.x + rnd(-30, 30), m.y + rnd(-30, 30), 62, 1.2); } if (m.t > 2) { if (S.dt > MOLE.carry && m.b.st === 'free') set(S, m.b); if (m.t > 2.6) S.mole = null; } }
+  if (S.act !== 'rock' && S.skull.st === 'set' && S.bones.every((b) => b.st === 'set')) { S.total += D(S); for (const p of P) p.patted = 0; stage(S, S.part === 1 ? 'hello' : 'awake'); S.shake = 1; Kit.say(S.part === 1 ? 'hello' : 'awake', true); note(110, 0, 1, .22, 'sawtooth', 70); note(165, .1, .9, .12, 'sawtooth', 90); rush(200, 1, .25); Kit.puff(MID.x, MID.y, ['#ffd977', '#fff6df', S.D.skin], 60, { v: 900, r: 18, d: 1.3 }); } },
+ bang(S, n, p) { const R = S.rock; if (S.act !== 'rock') return; const was = R.crack; R.crack += n / (ROCK.need * Math.max(1, Kit.active().length) ** .8); R.hit = .15; if (p && S.t - (p.bang || 0) > .3) { p.bang = S.t; rush(300, .1, .14); note(140, 0, .12, .12, 'square', 90); Kit.puff(R.x + rnd(-80, 80), R.y + rnd(-80, 80), ['#8f97a3', '#b7bec9'], 4, { k: 'dot' }); if (!p.rocked) { p.rocked = 1; Kit.did(p, 'the rock'); } } if (Math.floor(was * 4) !== Math.floor(R.crack * 4)) S.shake = .25;
+  if (R.crack >= 1) { S.shake = .8; rush(150, .7, .3); Kit.puff(R.x, R.y, ['#8f97a3', '#b7bec9', '#6d7480'], 50, { k: 'dot', v: 800, r: 24, d: 1 }); S.rock = null; Object.assign(S.skull, { st: 'fly', fx: S.skull.x, fy: S.skull.y - 60, fr: -.5, u: 0 }); stage(S, 'build'); Kit.say('skull', true); } },
+ // the dinosaur is alive: it looks around, and purrs when it's patted
+ awake(S, dt, P) { S.pat = Math.max(0, (S.pat || 0) - dt); for (const p of P) { p.doing = 'patting'; if (inStone(p, 40) && p.d > 2) this.pat(S, p, p); } if (Math.floor(S.at / 2.4) !== Math.floor((S.at - dt) / 2.4) && S.at > 2) { note(131, 0, .25, .14); S.shake = .2; } 
+  if (S.act === 'hello') { if (S.at > HELLO) { S.first = S.D.n; S.part = 2; this.bury(S); S.shake = 1.2; Kit.event('quake'); Kit.say('quake', true); rush(110, 1.4, .3); Kit.puff(MID.x, MID.y, ['#8a5a36', '#a8754a'], 60, { k: 'dot', v: 1100, r: 26, d: 1.2 }); } return; }
+  if (S.at > WAKE) Kit.finish(`${/^[AEIOU]/.test(S.first) ? 'An' : 'A'} ${S.first} and a ${S.D.n}!`, `You put ${S.total} bones together. Different dinosaurs are buried here next time.`); },
+ pat(S, q, p) { if (S.t - (S.patT || 0) > .22) { S.patT = S.t; S.pat = .4; S.pats++; Kit.puff(q.x, q.y - 40, ['#ff5f8f', '#ff9bb8'], 3, { k: 'heart', r: 16 }); note(any([330, 392, 440, 523]), 0, .2, .09, 'triangle'); } if (p && !p.patted) { p.patted = 1; Kit.did(p, 'pat'); } },
+ tap(S, f) { if (S.act === 'awake' || S.act === 'hello') return inStone(f, 40) && this.pat(S, f); if (S.act === 'rock' && dist(f, S.rock) < S.rock.r + 60) return this.bang(S, .55, near(Kit.active(), f)); const b = S.bones.find((b) => b.st === 'free' && dist(b, f) < 60); if (b) { b.shiver = .3; note(600, 0, .1); } scrape(S, f.x, f.y, HAND.r, HAND.pow); },
+ rub(S, f, d) { if (S.act === 'awake' || S.act === 'hello') { if (inStone(f, 40) && d > 3) this.pat(S, f); return; } if (S.act === 'rock' && dist(f, S.rock) < S.rock.r + 60) return this.bang(S, d / 700, near(Kit.active(), f)); if (!inStone(f, -20)) line2(S, { x: f.lx ?? f.x, y: f.ly ?? f.y }, f, HAND.r, HAND.pow); f.lx = f.x; f.ly = f.y; },
+ need(S, p) { if (S.act === 'awake' || S.act === 'hello') return { x: MID.x + (Kit.KEYS.indexOf(p.k) - 2) * 110, y: MID.y + 20, rub: true, r: 80 }; const b = S.carry[p.k]; if (b) { if (p.level === 1) return { ...MID, r: 110 }; const g = goal(S, b), h = hold(p), t = { x: g.x + p.x - h.x, y: g.y + p.y - h.y, r: 80 }; if (p.level === 3) t.a = p.a + turn(b.sr, b.r); return { ...t, show: g }; }
+  if (S.act === 'rock') { const i = Kit.KEYS.indexOf(p.k) / 5 * TAU; return { x: S.rock.x + Math.cos(i) * 150, y: S.rock.y + Math.sin(i) * 150, rub: 30, r: 70 }; }
+  const mine = (l) => l.filter((b) => !Kit.active().some((q) => q !== p && q.rest < 5 && q.aim === b)), pool = left(S).filter((b) => b.st === 'free' || b.st === 'buried'), fr = pool.filter((b) => b.st === 'free'); if (p.aim && pool.includes(p.aim) && !(p.aim.st === 'buried' && fr.length && dist(near(fr, p), p) < 260)) { const a = p.aim; return { x: a.x, y: a.y, r: 72, rub: a.st === 'buried' ? 62 : 0, b: a }; }
+  p.aim = near(mine(fr), p) || near(mine(pool), p) || near(pool, p); if (p.aim) return { x: p.aim.x, y: p.aim.y, r: 72, rub: p.aim.st === 'buried' ? 62 : 0, b: p.aim }; const q = near(S.gems.filter((q) => q.st === 'buried' || q.st === 'worm'), p); return q ? { x: q.x, y: q.y, rub: 50, r: 60 } : null; },
+ result: (S) => ({ dino: S.D.n, first: S.first, bones: S.total, gems: S.spots.length }),
+ init() { this.bg = Kit.paint(W, H, ground); },
+ draw(S) { const g = Kit.g; if (!S.dirt) { S.dirt = Kit.paint(W / 2, H / 2, (g) => dirt(g, S)); S.mud = Kit.paint(W / 2, H / 2, (g) => dirt(g, S, true)); } g.drawImage(this.bg, 0, 0, W, H);
+  const awake = S.act === 'awake' || S.act === 'hello';
+  if (!awake) { for (const b of new Set([...S.bones, S.skull])) if (b.st !== 'set') at(MID.x + b.sx, MID.y + b.sy, b.sr, 1, () => outline(b.shape, b.len)); }
+  for (const q of S.gems) if (q.st === 'buried') gem(q); else if (q.st !== 'got' && q.st !== 'fly') worm(q);
+  for (const b of S.bones) if (b.st === 'buried') draw1(b);
+  g.drawImage(S.mud, 0, 0, W, H);
+  // under the soil you can already see a bump where a bone is
+  g.globalAlpha = .4; for (const b of S.bones) if (b.st === 'buried') draw1(b); g.globalAlpha = 1;
+  g.drawImage(S.dirt, 0, 0, W, H);
+  // level 1 players see a glimmer over their next bone
+  if (!calm) for (const p of Kit.active()) if (S.act !== 'rock' && p.level === 1 && p.aim?.st === 'buried') { const u = Kit.clock * 1.3 % 1; star(p.aim.x, p.aim.y, 20 + u * 26, `rgba(255,246,223,${1 - u})`, u * 2); }
+  if (awake) alive(S); else { for (const b of S.bones) if (b.st === 'set') draw1(b); if (S.part === 2) draw1(S.skull); }
+  if (S.rock) rock(S);
+  if (Kit.phase === 'play') for (const p of Kit.active()) if (Kit.real.on) Kit.glow(p, 96);
+  for (const b of S.bones) if (b.st === 'free' || b.st === 'held' || b.st === 'fly') { if (b.st === 'free') { ell(b.x, b.y, 74, 74, '#ffe9a855'); } if (b.st === 'held') { const p = Kit.players[b.by]; if (p) { ell(b.x, b.y, 64, 64, p.look.col + '66'); for (const o of S.bones) if (o.st !== 'set' && (p.level === 1 ? o === b : same(o, b)) && (p.level < 3 || p.stuck > 5)) { const q = goal(S, o); ring(q.x, q.y, 62 + (calm ? 0 : Math.sin(Kit.clock * 6) * 7), p.look.col, 8); } } } draw1(b); }
+  for (const q of S.gems) if (q.st === 'fly') gem(q, 1.3); if (S.mole) mole(S.mole); },
+};
+function fly(S, b, dt) { b.u += dt * 1.9; const u = clamp(b.u, 0, 1), e = u * u * (3 - 2 * u), q = goal(S, b); b.x = b.fx + (q.x - b.fx) * e; b.y = b.fy + (q.y - b.fy) * e - Math.sin(u * Math.PI) * 60; b.r = b.fr + turn(b.sr, b.fr) * e; if (u >= 1) landed(S, b); }
+// ---------- pictures ----------
+const BONE = '#fbf1d8', EDGE = '#cdb88c', INK = '#7a5b3a';
+function shape(s, L, c, e, z = 0) { const g = Kit.g, knob = (x, y, r) => ell(x, y, r + z, r + z, c), bar = (x, w, h) => rr(x - w / 2 - z, -h / 2 - z, w + z * 2, h + z * 2, h / 2 + z, c);
+ if (s === 'ribs') { bar(0, L, 26); for (let i = 0; i < 4; i++) { const x = -L * .36 + i * L * .24; g.strokeStyle = c; g.lineCap = 'round'; g.lineWidth = 15 + z * 2; g.beginPath(); g.moveTo(x, 0); g.quadraticCurveTo(x - 26, 46, x + 4, 82); g.stroke(); } }
+ else if (s === 'hip') { ell(0, 0, L * .45 + z, 40 + z, c); if (e) { ell(-14, 4, 15, 15, e); ell(24, -2, 9, 9, e); } }
+ else if (s === 'plate') { poly([[0, -L * .62 - z], [L * .42 + z, 0], [L * .2, L * .42 + z], [-L * .2, L * .42 + z], [-L * .42 - z, 0]], c, c, 12); if (e) line([[0, -L * .3], [0, L * .25]], e, 6); }
+ else if (s === 'spike') { poly([[-L * .5 - z, -17 - z], [L * .55 + z, 0], [-L * .5 - z, 17 + z]], c, c, 10); if (e) line([[-L * .3, 0], [L * .1, 0]], e, 5); }
+ else if (s === 'foot') { knob(-L * .36, 0, 17); bar(0, L * .7, 18); for (const a of [-13, 0, 13]) knob(L * .4, a, 9); }
+ else if (s === 'arm') { bar(0, L * .8, 13); knob(-L * .4, 0, 12); knob(L * .38, -7, 8); knob(L * .38, 7, 8); }
+ else if (s === 'neck' || s === 'tail') { const n = Math.round(L / 34); for (let i = 0; i < n; i++) { const x = -L / 2 + (i + .5) * L / n, h = s === 'tail' ? 38 - i * 5 : 34; rr(x - L / n / 2 + 2 - z, -h / 2 - z, L / n - 4 + z * 2, h + z * 2, 9 + z, c); if (!z) rr(x - 5, -h / 2 - 11, 10, 14, 5, c); } bar(0, L * .9, 12); }
+ else if (s === 'leg') { bar(0, L * .8, 25); for (const x of [-1, 1]) for (const y of [-1, 1]) knob(x * L * .42, y * 12, 17); if (e) line([[-L * .22, 3], [L * .22, 3]], e, 5); }
+ else { const big = L / 100; if (s === 'frill') { for (let i = 0; i < 9; i++) { const a = -1.9 + i * .48; knob(34 + Math.cos(a) * 62, -8 + Math.sin(a) * 84, 21); } ell(34, -8, 66 + z, 86 + z, c); ell(-32, 18, 70 + z, 44 + z, c); poly([[-104 - z, 6], [-78, -22 - z], [-70, 26 + z], [-98 - z, 34 + z]], c, c, 8); } else { ell(6 * big, -6, 46 * big + z, 36 * big + z, c); rr(-66 * big - z, -14 * big - z, 74 * big + z * 2, 34 * big + z * 2, 13 + z, c); if (s === 'jaws') { rr(-60 * big - z, 26 * big - z, 76 * big + z * 2, 17 * big + z * 2, 9 + z, c); if (e) for (let i = 0; i < 6; i++) poly([[-60 * big + i * 15, 19 * big], [-50 * big + i * 15, 19 * big], [-55 * big + i * 15, 29 * big]], '#fff', INK, 2); } } if (e) { ell(s === 'frill' ? -30 : 10 * big, s === 'frill' ? 0 : -10 * big, 13, 14, INK); ell(-56 * big, s === 'frill' ? 14 : -3, 5, 6, INK); } } }
+const sprites = {};
+function sprite(kind, s, L) { return (sprites[kind + s + L] ??= Kit.paint(420, 420, (g) => { g.translate(210, 210); if (kind === 'bone') { shape(s, L, EDGE, null, 5); shape(s, L, BONE, EDGE); } else { shape(s, L, '#8d8473', null, 7); shape(s, L, '#5f584b', null, 0); } })); }
+const outline = (s, L) => Kit.g.drawImage(sprite('hole', s, L), -210, -210);
+function draw1(b) { at(b.x + (b.shiver > 0 ? Math.sin(b.shiver * 60) * 9 : 0), b.y, b.r, b.st === 'held' ? 1.05 : 1, () => Kit.g.drawImage(sprite('bone', b.shape, b.len), -210, -210)); }
+// the same bones with skin on
+function alive(S) { const u = clamp(S.at / 1.4, 0, 1), D = S.D, t = S.at, all = [...new Set([...S.bones, S.skull])], sway = (b) => calm ? 0 : ['tail', 'spike', 'foot'].includes(b.shape) && b.sx > 180 ? Math.sin(t * 3.4 + b.sx * .01) * .12 : b === S.skull || b.shape === 'neck' ? Math.sin(t * 2) * .05 : 0, y = (calm ? 0 : -Math.abs(Math.sin(t * 2.6)) * 14) * u, fat = (b) => ({ ribs: 46, hip: 44, neck: 26, tail: 22, leg: 17, plate: 4, spike: 2 }[b.shape] ?? 14) * u;
+ ell(MID.x, MID.y + 214, 330, 26, '#0003'); for (const [c, grow] of [[D.dark, 9], [D.skin, 0]]) for (const b of all) { const far = b.shape === 'plate' || b.shape === 'spike'; if (far && c === D.skin) continue; at(MID.x + b.sx, MID.y + b.sy + (b.shape === 'leg' ? y * .3 : y), b.sr + sway(b), 1, () => { shape(b.shape, b.len, far ? '#fff0c4' : c, null, fat(b) + grow * u); if (b.shape === 'ribs') ell(0, 24, b.len * .62 * u, 72 * u + grow, c); }); }
+ // gems they found become its spots
+ S.spots.forEach((c, i) => { const a = i * 2.4, r = 24 + i * 13; at(MID.x - 10 + Math.cos(a) * r * 1.15, MID.y + y + 14 + Math.sin(a) * r * .36, 0, .8 * u, () => gem({ x: 0, y: 0, c })); });
+ const k = S.skull, f = k.shape === 'frill' ? [-30, 0] : [10 * k.len / 100, -10 * k.len / 100]; at(MID.x + k.sx, MID.y + k.sy + y, k.sr + sway(k), 1, () => { const shut = S.pat > .05; if (shut) { Kit.g.strokeStyle = '#2a1c14'; Kit.g.lineWidth = 6; Kit.g.beginPath(); Kit.g.arc(f[0], f[1], 13, Math.PI, 0); Kit.g.stroke(); } else { ell(f[0], f[1], 21, 23, '#fff'); ell(f[0] - 5, f[1], 10, 13, '#2a1c14'); ell(f[0] - 9, f[1] - 5, 4, 4, '#fff'); } ell(f[0] - 26, f[1] + 24, 12, 8, '#ff8fa666'); }); }
+function gem(q, z = 1) { at(q.x, q.y, 0, z, () => { poly([[-24, -8], [-12, -24], [12, -24], [24, -8], [0, 26]], q.c, '#ffffff', 4); poly([[-10, -8], [10, -8], [0, 20]], '#ffffff66'); }); }
+function worm(q) { const u = q.st === 'wave' ? q.t : 0; if (u > 6) return; Kit.g.save(); Kit.g.globalAlpha = clamp(6 - u, 0, 1); const p = []; for (let i = 0; i < 7; i++) p.push([q.x - 40 + i * 12, q.y + Math.sin(i + Kit.clock * (u ? 7 : 0)) * 9]); line(p, '#ff9fae', 21); ell(q.x + 36, q.y - 4, 15, 15, '#ff9fae'); ell(q.x + 33, q.y - 9, 4, 5, '#3a1a20'); ell(q.x + 43, q.y - 9, 4, 5, '#3a1a20'); Kit.g.restore(); }
+function rock(S) { const R = S.rock, on = S.act === 'rock', z = 1 + (on && !calm ? Math.sin(Kit.clock * 9) * .025 : 0); at(R.x, R.y, 0, z, () => { ell(8, 22, R.r + 6, R.r * .9, '#0004'); poly([[-118, 24], [-96, -62], [-32, -112], [52, -104], [112, -46], [120, 34], [70, 98], [-40, 108], [-98, 78]], '#8f97a3', '#6d7480', 10); poly([[-78, -40], [-26, -86], [40, -80], [14, -36], [-46, -20]], '#b7bec9'); if (R.crack > .15) line([[-12, -98], [10, -40], [-18, 4]], '#3f444d', 9); if (R.crack > .4) line([[10, -40], [66, -10], [106, 12]], '#3f444d', 9); if (R.crack > .65) line([[-18, 4], [-60, 50], [-54, 96]], '#3f444d', 10); if (R.crack > .82) line([[-18, 4], [30, 44], [38, 98]], '#3f444d', 10); }); if (on) { ring(R.x, R.y, R.r + 34, '#ffd97755', 16); ring(R.x, R.y, R.r + 34, '#ffd977', 16, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(R.crack, 0, 1)); } }
+function mole(m) { const u = Math.min(1, m.t * 3, (2.6 - m.t) * 3); at(m.x + 66, m.y + 30, 0, Math.max(.01, u), () => { ell(0, 40, 64, 24, '#5d3b22'); ell(0, 0, 42, 48, '#5b5566'); ell(0, 14, 20, 15, '#f2b6c0'); ell(0, 6, 9, 7, '#ff6f91'); ell(-15, -12, 5, 6, '#17141f'); ell(15, -12, 5, 6, '#17141f'); poly([[-40, -26], [40, -26], [32, -56], [-32, -56]], '#ffd23f'); ell(0, -42, 11, 11, '#fff6df'); ell(-42, 26, 17, 12, '#f2b6c0', .5); ell(42, 26, 17, 12, '#f2b6c0', -.5); }); }
+function dirt(g, S, deep) { g.save(); g.scale(.5, .5); const show = (x, y) => S.hp[cell(S, x, y)] > 0; g.fillStyle = deep ? '#5f3d26' : '#8f5f39'; g.beginPath(); g.rect(0, 0, W, H); g.fill(); g.globalCompositeOperation = 'source-atop'; for (let i = 0; i < 900; i++) { const x = rnd(0, W), y = rnd(0, H); ell(x, y, rnd(4, 26), rnd(3, 13), any(deep ? ['#53341f66', '#6c472e66', '#4a2d1a66'] : ['#7a4d2c55', '#9c6a4155', '#6d442766', '#b07d5144']), rnd(0, 3)); } for (let i = 0; i < 130; i++) { const x = rnd(0, W), y = rnd(0, H); ell(x, y, rnd(6, 13), rnd(5, 9), any(['#a99a86', '#8b7d6b', '#c1b39d']), rnd(0, 3)); } for (let i = 0; i < (deep ? 0 : 70); i++) { const x = rnd(0, W), y = any([rnd(0, 60), rnd(H - 60, H)]); line([[x, y + 14], [x - 8, y - 8]], '#6fae4f', 5); line([[x, y + 14], [x + 8, y - 10]], '#83c25f', 5); } g.globalCompositeOperation = 'destination-out'; const e = deep ? 0 : 9, z = STONE; rr(z.x - 24 - e, z.y - 24 - e, z.w + 48 + e * 2, z.h + 54 + e * 2, 56, '#000'); for (const p of Kit.list()) { const q = loc(p.k, 0); for (let i = 0; i < 26; i++) { const a = i / 26 * TAU; ell(q.x + Math.cos(a) * 88, q.y + Math.sin(a) * 88, rnd(20, 30) + e, rnd(20, 30) + e, '#000'); } ell(q.x, q.y, 98, 98, '#000'); } g.restore(); }
+function ground(g) { g.fillStyle = '#d9b583'; g.fillRect(0, 0, W, H); for (let i = 0; i < 420; i++) ell(rnd(0, W), rnd(0, H), rnd(8, 60), rnd(4, 18), any(['#cfa974', '#e2c193', '#c99f69']) + '88', rnd(0, 3)); const s = STONE; rr(s.x - 14, s.y - 4, s.w + 28, s.h + 26, 46, '#5d4a35'); rr(s.x - 14, s.y - 14, s.w + 28, s.h + 28, 46, '#a79d8a'); rr(s.x, s.y, s.w, s.h, 38, '#786f60'); for (let i = 0; i < 60; i++) ell(rnd(s.x + 40, s.x + s.w - 40), rnd(s.y + 30, s.y + s.h - 30), rnd(6, 40), rnd(3, 12), '#837a6a88', rnd(0, 3)); }
+Kit.start(game);
+}
